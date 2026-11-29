@@ -480,6 +480,9 @@ impl<'a> Table<'a> {
         // Selected CJK and full-width ranges from Unicode 17.0's
         // EastAsianWidth.txt.
         match character {
+            // Tarpaulin incorrectly marks multiline range patterns
+            // as uncovered.
+            #[cfg(not(tarpaulin_include))]
             '\u{1100}'..='\u{115f}'
             | '\u{2329}'..='\u{232a}'
             | '\u{2e80}'..='\u{2e99}'
