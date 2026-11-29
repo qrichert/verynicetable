@@ -83,6 +83,10 @@ struct TableBlueprint<'a> {
 /// [`column_separator()`]: Self::column_separator
 /// [`render()`]: Self::render
 ///
+/// Common CJK and full-width characters count as two terminal columns,
+/// and ANSI color sequences count as zero. Widths are computed per
+/// character, which can misalign combining sequences and emojis.
+///
 /// # Implementation Details
 ///
 /// `Table` can possibly hold intermediary "invalid" state during
@@ -197,36 +201,48 @@ impl<'a> Table<'a> {
         Ok(())
     }
 
-    /// Left-align string, ignoring ANSI color sequences.
+    /// Left-align string.
     ///
-    /// Without colors, it is equivalent to `{string:<width$}`.
+    /// Without ANSI color sequences, CJK, and full-width characters,
+    /// it is equivalent to `{string:<width$}`.
     fn align_left(string: &str, width: usize) -> Cow<'_, str> {
-        let string_len_without_colors = Self::strip_ansi_colors(string).chars().count();
-        let padding_len = width.saturating_sub(string_len_without_colors);
+        let string_width = Self::strip_ansi_colors(string)
+            .chars()
+            .map(Self::char_width)
+            .sum();
+        let padding_len = width.saturating_sub(string_width);
         if padding_len == 0 {
             return Cow::Borrowed(string);
         }
         Cow::Owned(format!("{string}{}", " ".repeat(padding_len)))
     }
 
-    /// Right-align string, ignoring ANSI color sequences.
+    /// Right-align string.
     ///
-    /// Without colors, it is equivalent to `{string:>width$}`.
+    /// Without ANSI color sequences, CJK, and full-width characters,
+    /// it is equivalent to `{string:>width$}`.
     fn align_right(string: &str, width: usize) -> Cow<'_, str> {
-        let string_len_without_colors = Self::strip_ansi_colors(string).chars().count();
-        let padding_len = width.saturating_sub(string_len_without_colors);
+        let string_width = Self::strip_ansi_colors(string)
+            .chars()
+            .map(Self::char_width)
+            .sum();
+        let padding_len = width.saturating_sub(string_width);
         if padding_len == 0 {
             return Cow::Borrowed(string);
         }
         Cow::Owned(format!("{}{string}", " ".repeat(padding_len)))
     }
 
-    /// Center-align string, ignoring ANSI color sequences.
+    /// Center-align string.
     ///
-    /// Without colors, it is equivalent to `{string:^width$}`.
+    /// Without ANSI color sequences, CJK, and full-width characters,
+    /// it is equivalent to `{string:^width$}`.
     fn align_center(string: &str, width: usize) -> Cow<'_, str> {
-        let string_len_without_colors = Self::strip_ansi_colors(string).chars().count();
-        let padding_len = width.saturating_sub(string_len_without_colors);
+        let string_width = Self::strip_ansi_colors(string)
+            .chars()
+            .map(Self::char_width)
+            .sum();
+        let padding_len = width.saturating_sub(string_width);
         if padding_len == 0 {
             return Cow::Borrowed(string);
         }
@@ -431,28 +447,68 @@ impl<'a> Table<'a> {
 
     /// Determine the width of each column.
     ///
-    /// The width of a column is the number of characters in the longest
-    /// value held in the column (including header).
+    /// Each column uses the widest value (including its header),
+    /// measured in terminal columns.
     fn determine_columns_width(headers: &[&str], data: &[Vec<&str>]) -> Vec<usize> {
         let mut cols_width = vec![0; headers.len()];
         for i in 0..headers.len() {
             let column_values: Vec<&str> = data.iter().map(|x| x[i]).collect();
-            let max_width = Self::width_of_longest_value_in_column(headers[i], &column_values);
+            let max_width = Self::width_of_widest_value_in_column(headers[i], &column_values);
             cols_width[i] = max_width;
         }
         cols_width
     }
 
-    /// Find the cell with the longest content and return its length.
-    fn width_of_longest_value_in_column(header: &str, column_values: &[&str]) -> usize {
+    /// Find the cell with the widest content and return its width.
+    fn width_of_widest_value_in_column(header: &str, column_values: &[&str]) -> usize {
         let header = iter::once(&header);
         let column_values = column_values.iter();
 
         header
             .chain(column_values)
-            .map(|x| Self::strip_ansi_colors(x).chars().count())
+            .map(|x| {
+                Self::strip_ansi_colors(x)
+                    .chars()
+                    .map(Self::char_width)
+                    .sum()
+            })
             .max()
             .expect("iterator cannot be empty because header is required")
+    }
+
+    fn char_width(character: char) -> usize {
+        // Selected CJK and full-width ranges from Unicode 17.0's
+        // EastAsianWidth.txt.
+        match character {
+            '\u{1100}'..='\u{115f}'
+            | '\u{2329}'..='\u{232a}'
+            | '\u{2e80}'..='\u{2e99}'
+            | '\u{2e9b}'..='\u{2ef3}'
+            | '\u{2f00}'..='\u{2fd5}'
+            | '\u{2ff0}'..='\u{3029}'
+            | '\u{3030}'..='\u{303e}'
+            | '\u{3041}'..='\u{3096}'
+            | '\u{309b}'..='\u{30ff}'
+            | '\u{3105}'..='\u{312f}'
+            | '\u{3131}'..='\u{3163}'
+            | '\u{3165}'..='\u{318e}'
+            | '\u{3190}'..='\u{31e5}'
+            | '\u{31ef}'..='\u{321e}'
+            | '\u{3220}'..='\u{3247}'
+            | '\u{3250}'..='\u{a48c}'
+            | '\u{a490}'..='\u{a4c6}'
+            | '\u{ac00}'..='\u{d7a3}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{fe10}'..='\u{fe19}'
+            | '\u{fe30}'..='\u{fe52}'
+            | '\u{fe54}'..='\u{fe66}'
+            | '\u{fe68}'..='\u{fe6b}'
+            | '\u{ff01}'..='\u{ff60}'
+            | '\u{ffe0}'..='\u{ffe6}'
+            | '\u{20000}'..='\u{2fffd}'
+            | '\u{30000}'..='\u{3fffd}' => 2,
+            _ => 1,
+        }
     }
 }
 
@@ -1165,9 +1221,90 @@ SHORT  WITH SPACE  LAST COLUMN
     #[test]
     fn table_width_of_longest_value_in_column() {
         assert_eq!(
-            Table::width_of_longest_value_in_column("hello", &["foo", "héllo!"]),
+            Table::width_of_widest_value_in_column("hello", &["foo", "héllo!"]),
             6
         );
+    }
+
+    #[test]
+    fn table_cjk_and_fullwidth_values_alignment() {
+        let table = Table::new()
+            .alignments(&[Left, Center, Right])
+            .data(&[
+                vec!["你好", "かな", "한글"],
+                vec!["abc", "abc", "abc"],
+                vec!["Ａ", "한a", "𠀀"],
+            ])
+            .to_string();
+
+        println!("{table}");
+        assert_eq!(
+            table,
+            "\
+你好  かな  한글
+abc   abc    abc
+Ａ    한a     𠀀
+"
+        );
+    }
+
+    #[test]
+    fn table_cjk_header_determines_column_width() {
+        let table = Table::new()
+            .headers(&["名前", "ID"])
+            .data(&[vec!["abc", "1"]])
+            .to_string();
+
+        println!("{table}");
+        assert_eq!(
+            table,
+            "\
+名前  ID
+abc   1
+"
+        );
+    }
+
+    #[test]
+    fn table_cjk_alignment_with_ansi_colors() {
+        let table = Table::new()
+            .headers(&["名\x1b[1;92m前\x1b[0m", "ID"])
+            .alignments(&[Center, Left])
+            .data(&[vec!["中\x1b[31mx\x1b[0m", "1"], vec!["abcde", "2"]])
+            .to_string();
+
+        println!("{table}");
+        assert_eq!(
+            table,
+            "\
+名\x1b[1;92m前\x1b[0m   ID
+ 中\x1b[31mx\x1b[0m   1
+abcde  2
+"
+        );
+    }
+
+    #[test]
+    fn char_width() {
+        let cases = [
+            ("你あ한Ａ\u{2329}\u{ff60}", 2),
+            ("\u{3029}\u{3030}\u{3163}\u{3165}\u{3247}\u{3250}", 2),
+            ("\u{20000}\u{2fffd}\u{30000}\u{3fffd}", 2),
+            ("aéｶ\u{ff61}", 1),
+            ("\u{302a}\u{302f}\u{303f}\u{3099}\u{309a}\u{3164}", 1),
+            ("\u{3248}\u{324f}\u{fe20}\u{fe2f}", 1),
+            ("\u{1ffff}\u{2fffe}\u{2ffff}\u{3fffe}", 1),
+        ];
+        for (characters, width) in cases {
+            for character in characters.chars() {
+                assert_eq!(
+                    Table::char_width(character),
+                    width,
+                    "U+{:04X}",
+                    u32::from(character)
+                );
+            }
+        }
     }
 
     #[test]
